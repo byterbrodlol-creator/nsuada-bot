@@ -18,8 +18,9 @@ jobs:
     steps:
       - name: Install dependencies
         run: |
+          sudo apt-get install -y fonts-dejavu-core
           python3 -m venv venv
-          venv/bin/pip install -q "httpx>=0.28,<1" "lxml>=5,<7"
+          venv/bin/pip install -q "Pillow>=11,<14" "httpx>=0.28,<1" "lxml>=5,<7"
       - name: Получить расписание НГУАДИ
         env:
           WEEK: ${{ inputs.week }}
@@ -148,68 +149,77 @@ jobs:
 
 
 
-          def excel(week):
-              """Populate the included Excel layout with the latest week, not the sample data."""
-              from io import BytesIO
-              from pathlib import Path
-              from zipfile import ZipFile, ZIP_DEFLATED
-              from copy import deepcopy
-              from lxml import etree
-
-              buf = BytesIO()
-              template = BytesIO(__import__('base64').b64decode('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'))
-              with ZipFile(template) as src, ZipFile(buf, 'w', ZIP_DEFLATED) as out:
-                  for name in src.namelist():
-                      data = src.read(name)
-                      if name == 'xl/worksheets/sheet1.xml':
-                          root = etree.fromstring(data)
-                          ns = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
-                          rows = root.find(ns+'sheetData')
-                          rows.find('.//'+ns+'c[@r="B2"]/'+ns+'v').text = f'Расписание {GROUP}, неделя {week.number}'
-                          rows.find('.//'+ns+'c[@r="C3"]/'+ns+'v').text = (
-                              f'{week.dates[0]:%d.%m}–{week.dates[-1]:%d.%m.%Y}')
-                          styles = list(rows)[7:9]
-                          for r in list(rows)[5:]:
-                              rows.remove(r)
-                          index = 6
-                          for day in week.dates:
-                              items = [(t,v) for d,t,v in week.lessons if d==day]
-                              for time, text in items or [('—','Нет занятий')]:
-                                  row = deepcopy(styles[index%2])
-                                  row.set('r',str(index))
-                                  row.set('ht',str(max(14,15*sum(1+len(line)//42 for line in text.splitlines()))))
-                                  values = [str((day-date(1899,12,30)).days),DAYS[day.weekday()],time,text]
-                                  for cell in row:
-                                      column = cell.get('r')[0]
-                                      cell.set('r',column+str(index))
-                                      if column!='A':
-                                          cell.find(ns+'v').text = values['BCDE'.index(column)]
-                                  rows.append(row)
-                                  index += 1
-                          data = etree.tostring(root, encoding='utf-8', xml_declaration=True)
-                      out.writestr(name,data)
-              return buf.getvalue()
-
+          from PIL import Image,ImageDraw,ImageFont
           import os
           from pathlib import Path
           number=os.getenv('WEEK','').strip()
-          if number and not re.fullmatch('[0-9]{1,3}',number): raise ValueError('Укажи только номер недели')
-          try:
-              week=load(number)
-          except Exception as e:
-              print('::error::НГУАДИ — '+type(e).__name__+' '+str(e)[:180])
-              raise
-          data=excel(week)
-          Path('schedule.xlsx').write_bytes(data)
+          if number and not re.fullmatch('[0-9]{1,3}',number): raise ValueError('Укажи номер недели')
+          week=load(number)
+          ink='#142741'
+          blue='#2356CC'
+          muted='#526682'
+          def font(n,b=False):
+              return ImageFont.truetype('DejaVuSans'+('-Bold' if b else '')+'.ttf',n)
+          def paint(draw=None):
+              def label(x,y,s,n,color=ink,b=False):
+                  if draw: draw.text((x,y),s,font=font(n,b),fill=color,anchor='lt')
+              if draw:
+                  draw.rectangle((0,0,1080,244),fill=ink)
+                  draw.rounded_rectangle((775,46,1028,106),30,fill='#98EDD8')
+              label(52,57,'НГУАДИ    /    РАСПИСАНИЕ',30,'white',True)
+              label(802,64,'НЕДЕЛЯ '+week.number,26,ink,True)
+              label(48,133,GROUP,75,'white',True)
+              label(570,160,f'{week.dates[0]:%d.%m} — {week.dates[-1]:%d.%m.%Y}',37,'white')
+              y=278
+              for day in week.dates:
+                  entries=[(t,s) for d,t,s in week.lessons if d==day]
+                  start=y
+                  y+=94
+                  rows=[]
+                  for time,text in entries:
+                      lines=text.splitlines()
+                      title=lines[0].replace('конс. ','Консультация · ').replace('экз. ','Экзамен · ')
+                      parts=[]
+                      for s,n,b in [(title,35,True),('   /   '.join(lines[1:]),30,False)]:
+                          f=font(n,b)
+                          line=''
+                          for word in s.split():
+                              if f.getlength(line+' '+word)>678 and line:
+                                  parts.append((line,n,b));line=''
+                              for c in word+' ':
+                                  if f.getlength(line+c)>678:
+                                      parts.append((line,n,b));line=''
+                                  line+=c
+                          if line.strip(): parts.append((line,n,b))
+                      rows.append((y,time,parts))
+                      y+=max(86,sum(n+14 for _,n,_ in parts))+33
+                  y+=8
+                  if draw:
+                      draw.rounded_rectangle((32,start,1048,y),30,fill='white')
+                  label(66,start+31,day.strftime('%d.%m'),34,blue,True)
+                  label(218,start+31,DAYS[day.weekday()],34,ink,True)
+                  if not entries: label(774,start+34,'Нет занятий',30,muted)
+                  for top,time,parts in rows:
+                      if draw:draw.line((66,top-12,1014,top-12),fill='#DBE5F3',width=2)
+                      times=re.findall(r'\d{1,2}:\d{2}',time)
+                      if len(times)!=2: raise ValueError('Неизвестный формат времени')
+                      label(66,top+10,times[0],36,blue,True)
+                      label(67,top+59,times[1],30,muted)
+                      z=top+10
+                      for line,n,b in parts:
+                          label(310,z,line,n,ink if b else muted,b)
+                          z+=n+14
+                  y+=20
+              return y+16
+          img=Image.new('RGB',(1080,paint()),'#EDF2FA')
+          paint(ImageDraw.Draw(img))
+          img.save('schedule.png')
           print(week.title)
-          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
-              print('## '+week.title, file=f)
-              print('Занятий в таблице —',len(week.lessons),file=f)
-              print('Excel доступен в разделе Artifacts → schedule.',file=f)
+          Path(os.environ['GITHUB_STEP_SUMMARY']).write_text('## '+week.title+'\n\nPNG в разделе Artifacts → schedule')
           PYTHON
       - uses: actions/upload-artifact@v4
         with:
           name: schedule
-          path: schedule.xlsx
+          path: schedule.png
           retention-days: 2
           if-no-files-found: error
