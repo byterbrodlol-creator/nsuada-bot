@@ -1,0 +1,215 @@
+name: NSUADA 26-12-GD
+on:
+  push:
+    paths: ['.github/workflows/schedule.yml']
+  workflow_dispatch:
+    inputs:
+      week:
+        description: 'Номер недели (можно оставить пустым)'
+        required: false
+        type: string
+  schedule:
+    - cron: '13,43 * * * *'
+permissions: {}
+jobs:
+  schedule:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Install dependencies
+        run: |
+          python3 -m venv venv
+          venv/bin/pip install -q "httpx>=0.28,<1" "lxml>=5,<7"
+      - name: Получить расписание НГУАДИ
+        env:
+          WEEK: ${{ inputs.week }}
+        run: |
+          venv/bin/python - <<'PYTHON'
+          """NSUADA: a student form, one timetable table per week."""
+          import re
+          from dataclasses import dataclass
+          from datetime import date
+
+          import httpx
+          from lxml import html
+
+          SITE = 'https://nsuada.ru/obuchayushchemusya/raspisanie/zanyatiy/'
+          GROUP = '26-12-ГД'
+          DAYS = ('Понедельник','Вторник','Среда','Четверг','Пятница','Суббота','Воскресенье')
+
+
+          class SourceError(Exception):
+              pass
+
+
+          @dataclass
+          class Week:
+              number: str
+              dates: list
+              lessons: list
+
+              @property
+              def title(self):
+                  return f'{GROUP} • Неделя {self.number} • {self.dates[0]:%d.%m}–{self.dates[-1]:%d.%m.%Y}'
+
+              def summary(self):
+                  lines = [self.title]
+                  for day in self.dates:
+                      entries = [(time, text) for dt, time, text in self.lessons if dt == day]
+                      if entries:
+                          lines += ['', f'{DAYS[day.weekday()]}, {day:%d.%m}']
+                          lines.extend(f'{time}  {text.replace(chr(10), " · ")}' for time,text in entries)
+                  return '\n'.join(lines if self.lessons else lines + ['На сайте нет занятий на эту неделю.'])
+
+
+          def page(raw):
+              return html.fromstring(raw.decode('utf-8-sig'))
+
+
+          def selected(root, name):
+              return root.xpath('//select[@name=$n]/option[@selected]/@value', n=name)
+
+
+          def weeks(root):
+              if selected(root, 'GROUP') != [GROUP]:
+                  raise SourceError('Сайт не подтвердил группу 26-12-ГД.')
+              options = root.xpath('//select[@name="PARA_WEEK"]/option/@value')
+              numbers = [n for n in options if re.fullmatch(r'[0-9]{1,3}', n)]
+              if not numbers:
+                  raise SourceError('Сайт не показал доступные недели.')
+              return numbers
+
+
+          def cell_text(cell):
+              for br in cell.xpath('.//br'):
+                  br.tail = '\n' + (br.tail or '')
+              return '\n'.join(' '.join(t.split()) for t in cell.text_content().splitlines() if t.strip())
+
+
+          def parse(root, requested=None):
+              numbers = weeks(root)
+              chosen = selected(root, 'PARA_WEEK')
+              if len(chosen) != 1 or chosen[0] not in numbers or (requested and chosen[0] != requested):
+                  raise SourceError('Сайт не подтвердил нужную неделю.')
+              tables = root.xpath('//table[.//th[normalize-space(.)="Пара"]]')
+              if len(tables) != 1:
+                  raise SourceError('Не найдена таблица занятий. Проверьте расписание на сайте.')
+              rows = tables[0].xpath('.//tr')
+              headers = rows[0].xpath('./td|./th')[1:]
+              dates = []
+              for c in headers:
+                  found = re.search(r'(\d{1,2})[.-](\d{1,2})[.-](\d{4})', c.text_content())
+                  if not found:
+                      raise SourceError('На сайте не указана дата занятия.')
+                  d, m, y = map(int, found.groups())
+                  dates.append(date(y,m,d))
+              if not dates or dates != sorted(set(dates)) or (dates[-1]-dates[0]).days > 6:
+                  raise SourceError('Не удалось проверить даты недели.')
+              lessons = []
+              for row in rows[1:]:
+                  cells = row.xpath('./th|./td')
+                  if len(cells) != len(dates)+1 or row.xpath('./*[@rowspan or @colspan]'):
+                      raise SourceError('Изменился формат таблицы НГУАДИ.')
+                  time = cell_text(cells[0]).replace('.',':')
+                  if not time:
+                      raise SourceError('Не указано время пары.')
+                  for dt, c in zip(dates, cells[1:]):
+                      text = cell_text(c)
+                      if text:
+                          lessons.append((dt, time, text))
+              if len(rows)<2:
+                  raise SourceError('Сайт вернул неполную таблицу.')
+              lessons.sort(key=lambda l:l[0])
+              return Week(chosen[0], dates, lessons)
+
+
+          def request(client, number=''):
+              data = {'TYP_RASP':'stud', 'GROUP':GROUP, 'PARA_WEEK':number}
+              res = client.post(SITE, data=data, headers={'Referer': SITE})
+              res.raise_for_status()
+              return page(res.content)
+
+
+          def load(number=None, list_only=False):
+              with httpx.Client(timeout=15, follow_redirects=True,
+                                headers={'User-Agent':'NSUADA-Schedule/1.0'}) as client:
+                  if number:
+                      return parse(request(client, number), number)
+                  root = request(client)
+                  options = weeks(root)
+                  if list_only:
+                      return options
+                  if selected(root, 'PARA_WEEK') and selected(root, 'PARA_WEEK')[0] in options:
+                      return parse(root)
+                  current = root.xpath('//td[.//b[contains(.,"Календарная учебная неделя")]]')
+                  match = re.search(r'\d+', current[0].text_content()) if current else None
+                  number = match.group() if match and match.group() in options else options[0]
+                  return parse(request(client, number), number)
+
+
+
+          def excel(week):
+              """Populate the included Excel layout with the latest week, not the sample data."""
+              from io import BytesIO
+              from pathlib import Path
+              from zipfile import ZipFile, ZIP_DEFLATED
+              from copy import deepcopy
+              from lxml import etree
+
+              buf = BytesIO()
+              template = BytesIO(__import__('base64').b64decode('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'))
+              with ZipFile(template) as src, ZipFile(buf, 'w', ZIP_DEFLATED) as out:
+                  for name in src.namelist():
+                      data = src.read(name)
+                      if name == 'xl/worksheets/sheet1.xml':
+                          root = etree.fromstring(data)
+                          ns = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+                          rows = root.find(ns+'sheetData')
+                          rows.find('.//'+ns+'c[@r="B2"]/'+ns+'v').text = f'Расписание {GROUP}, неделя {week.number}'
+                          rows.find('.//'+ns+'c[@r="C3"]/'+ns+'v').text = (
+                              f'{week.dates[0]:%d.%m}–{week.dates[-1]:%d.%m.%Y}')
+                          styles = list(rows)[7:9]
+                          for r in list(rows)[5:]:
+                              rows.remove(r)
+                          index = 6
+                          for day in week.dates:
+                              items = [(t,v) for d,t,v in week.lessons if d==day]
+                              for time, text in items or [('—','Нет занятий')]:
+                                  row = deepcopy(styles[index%2])
+                                  row.set('r',str(index))
+                                  row.set('ht',str(max(14,15*sum(1+len(line)//42 for line in text.splitlines()))))
+                                  values = [str((day-date(1899,12,30)).days),DAYS[day.weekday()],time,text]
+                                  for cell in row:
+                                      column = cell.get('r')[0]
+                                      cell.set('r',column+str(index))
+                                      if column!='A':
+                                          cell.find(ns+'v').text = values['BCDE'.index(column)]
+                                  rows.append(row)
+                                  index += 1
+                          data = etree.tostring(root, encoding='utf-8', xml_declaration=True)
+                      out.writestr(name,data)
+              return buf.getvalue()
+
+          import os
+          from pathlib import Path
+          number=os.getenv('WEEK','').strip()
+          if number and not re.fullmatch('[0-9]{1,3}',number): raise ValueError('Укажи только номер недели')
+          try:
+              week=load(number)
+          except Exception as e:
+              print('::error::НГУАДИ — '+type(e).__name__+' '+str(e)[:180])
+              raise
+          data=excel(week)
+          Path('schedule.xlsx').write_bytes(data)
+          print(week.title)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              print('## '+week.title, file=f)
+              print('Занятий в таблице —',len(week.lessons),file=f)
+              print('Excel доступен в разделе Artifacts → schedule.',file=f)
+          PYTHON
+      - uses: actions/upload-artifact@v4
+        with:
+          name: schedule
+          path: schedule.xlsx
+          retention-days: 2
+          if-no-files-found: error
