@@ -20,7 +20,7 @@ jobs:
         run: |
           sudo apt-get install -y fonts-dejavu-core
           python3 -m venv venv
-          venv/bin/pip install -q "Pillow>=11,<14" "httpx>=0.28,<1" "lxml>=5,<7"
+          venv/bin/pip install -q numpy "Pillow>=11,<14" "httpx>=0.28,<1" "lxml>=5,<7"
       - name: Получить расписание НГУАДИ
         env:
           WEEK: ${{ inputs.week }}
@@ -48,6 +48,7 @@ jobs:
               number: str
               dates: list
               lessons: list
+              slots: list
 
               @property
               def title(self):
@@ -106,12 +107,13 @@ jobs:
                   dates.append(date(y,m,d))
               if not dates or dates != sorted(set(dates)) or (dates[-1]-dates[0]).days > 6:
                   raise SourceError('Не удалось проверить даты недели.')
-              lessons = []
+              lessons = []; slots = []
               for row in rows[1:]:
                   cells = row.xpath('./th|./td')
                   if len(cells) != len(dates)+1 or row.xpath('./*[@rowspan or @colspan]'):
                       raise SourceError('Изменился формат таблицы НГУАДИ.')
                   time = cell_text(cells[0]).replace('.',':')
+                  slots.append(time)
                   if not time:
                       raise SourceError('Не указано время пары.')
                   for dt, c in zip(dates, cells[1:]):
@@ -121,7 +123,7 @@ jobs:
               if len(rows)<2:
                   raise SourceError('Сайт вернул неполную таблицу.')
               lessons.sort(key=lambda l:l[0])
-              return Week(chosen[0], dates, lessons)
+              return Week(chosen[0], dates, lessons, slots)
 
 
           def request(client, number=''):
@@ -155,64 +157,104 @@ jobs:
           number=os.getenv('WEEK','').strip()
           if number and not re.fullmatch('[0-9]{1,3}',number): raise ValueError('Укажи номер недели')
           week=load(number)
-          ink='#142741'
-          blue='#2356CC'
-          muted='#526682'
+          import numpy as np
+          from functools import lru_cache
+          @lru_cache(None)
           def font(n,b=False):
               return ImageFont.truetype('DejaVuSans'+('-Bold' if b else '')+'.ttf',n)
-          def paint(draw=None):
-              def label(x,y,s,n,color=ink,b=False):
-                  if draw: draw.text((x,y),s,font=font(n,b),fill=color,anchor='lt')
-              if draw:
-                  draw.rectangle((0,0,1080,244),fill=ink)
-                  draw.rounded_rectangle((775,46,1028,106),30,fill='#98EDD8')
-              label(52,57,'НГУАДИ    /    РАСПИСАНИЕ',30,'white',True)
-              label(802,64,'НЕДЕЛЯ '+week.number,26,ink,True)
-              label(48,133,GROUP,75,'white',True)
-              label(570,160,f'{week.dates[0]:%d.%m} — {week.dates[-1]:%d.%m.%Y}',37,'white')
-              y=278
-              for day in week.dates:
-                  entries=[(t,s) for d,t,s in week.lessons if d==day]
-                  start=y
-                  y+=94
-                  rows=[]
-                  for time,text in entries:
-                      lines=text.splitlines()
-                      title=lines[0].replace('конс. ','Консультация · ').replace('экз. ','Экзамен · ')
-                      parts=[]
-                      for s,n,b in [(title,35,True),('   /   '.join(lines[1:]),30,False)]:
-                          f=font(n,b)
-                          line=''
-                          for word in s.split():
-                              if f.getlength(line+' '+word)>678 and line:
-                                  parts.append((line,n,b));line=''
-                              for c in word+' ':
-                                  if f.getlength(line+c)>678:
-                                      parts.append((line,n,b));line=''
-                                  line+=c
-                          if line.strip(): parts.append((line,n,b))
-                      rows.append((y,time,parts))
-                      y+=max(86,sum(n+14 for _,n,_ in parts))+33
-                  y+=8
-                  if draw:
-                      draw.rounded_rectangle((32,start,1048,y),30,fill='white')
-                  label(66,start+31,day.strftime('%d.%m'),34,blue,True)
-                  label(218,start+31,DAYS[day.weekday()],34,ink,True)
-                  if not entries: label(774,start+34,'Нет занятий',30,muted)
-                  for top,time,parts in rows:
-                      if draw:draw.line((66,top-12,1014,top-12),fill='#DBE5F3',width=2)
-                      times=re.findall(r'\d{1,2}:\d{2}',time)
-                      if len(times)!=2: raise ValueError('Неизвестный формат времени')
-                      label(66,top+10,times[0],36,blue,True)
-                      label(67,top+59,times[1],30,muted)
-                      z=top+10
-                      for line,n,b in parts:
-                          label(310,z,line,n,ink if b else muted,b)
-                          z+=n+14
-                  y+=20
-              return y+16
-          img=Image.new('RGB',(1080,paint()),'#EDF2FA')
-          paint(ImageDraw.Draw(img))
+          ink='#151915'
+          def fit(t,n,w,b=False):
+              while n>20 and font(n,b).getlength(t)>w:n-=1
+              return n
+          def lines(t,n,b):
+              f=font(n,b)
+              out=[]
+              s=''
+              for word in t.split():
+                  if s and f.getlength(s+' '+word)>303:out.append(s);s=''
+                  for c in (' ' if s else '')+word:
+                      if f.getlength(s+c)>303:out.append(s);s=''
+                      s+=c
+              return out+[s]
+          def typeset(t):
+              if not t:return []
+              first,*rest=t.splitlines()
+              out=[]
+              m=re.match(r'(конс\.|экз\.)\s*(.+)',first)
+              if m:
+                  out.append(('КОНСУЛЬТАЦИЯ' if m[1]=='конс.' else 'ЭКЗАМЕН',23,True))
+                  first=m[2]
+              for i,part in enumerate([first]+rest):
+                  n=fit(part,34 if not i else 28,303,not i)
+                  if n<24:n=29
+                  out.extend((line,n,not i) for line in lines(part,n,not i))
+              return out
+          data={(d,t):s for d,t,s in week.lessons}
+          rows=[]
+          for t in week.slots:
+              cells=[typeset(data.get((d,t))) for d in week.dates]
+              h=max(122, max(sum(n+12 for _,n,_ in a) for a in cells)+50)
+              rows.append((t,cells,h))
+          W=360+340*len(week.dates)
+          H=590+sum(r[2] for r in rows)
+          paper=(247,246,239)
+          img=Image.new('RGB',(W,H),paper)
+          d=ImageDraw.Draw(img)
+          def label(x,y,s,n,b=False,anchor='lt',color=ink):
+              d.text((x,y),s,font=font(n,b),fill=color,anchor=anchor)
+          def rule(x,y,u,v,w=2):d.line((x,y,u,v),fill=ink,width=w)
+          rng=np.random.default_rng(26)
+          y,x=np.ogrid[:359,:W-120]
+          g=np.exp(-((x-1400)/530)**2-((y-310)/255)**2)
+          a=np.array(paper)-g[:,:,None]*[131,64,92]+rng.normal(0,1,g.shape)[:,:,None]*(3+12*g[:,:,None])
+          img.paste(Image.fromarray(a.clip(0,255).astype('uint8')),(60,54))
+          for cx,cy,r in [(1400,218,156),(1590,217,150),(1500,235,174)]:
+              d.ellipse((cx-r,cy-r,cx+r,cy+r),outline='#435d48',width=1)
+          for k in range(3):
+              left=1170+k*108
+              mask=Image.new('L',(108,312))
+              ImageDraw.Draw(mask).polygon([(0,110),(107,0),(107,200),(0,311)],255)
+              fade=np.clip(310-np.arange(312)[:,None]*1.12+rng.normal(0,30,(312,108)),0,255)
+              img.paste(ink,(left,77,left+108,389),Image.fromarray(np.minimum(np.asarray(mask),fade).astype('uint8')))
+          u=np.linspace(0,2*np.pi,401)
+          d.polygon([(1630+113*np.cos(t)**3,225+138*np.sin(t)**3) for t in u],fill=ink)
+          label(82,90,'Н Г У А Д И     /     Р А С П И С А Н И Е    З А Н Я Т И Й',32,True)
+          label(68,177,GROUP,197)
+          label(W-85,89,'УЧЕБНАЯ НЕДЕЛЯ',31,True,'rt')
+          label(W-82,145,week.number,132,False,'rt')
+          label(W-84,333,f'{week.dates[0]:%d.%m} — {week.dates[-1]:%d.%m.%Y}',39,False,'rt')
+          top=414
+          d.rectangle((60,top,W-60,540),fill=ink)
+          label(180,476,'Время',36,True,'mm',paper)
+          for j,dt in enumerate(week.dates):
+              cx=470+j*340
+              label(cx,457,DAYS[dt.weekday()],34,True,'mm',paper)
+              label(cx,507,dt.strftime('%d.%m'),31,False,'mm','#b4dfbd')
+              d.line((cx-170,top,cx-170,540),fill='#747b72',width=2)
+          y=540
+          for t,cells,h in rows:
+              d.rectangle((60,y,300,y+h),fill='#e8e9df')
+              times=re.findall(r'\d{1,2}:\d{2}',t)
+              if len(times)!=2:raise ValueError(t)
+              label(180,y+h//2,'–'.join(s.zfill(5) for s in times),31,True,'mm')
+              for j,c in enumerate(cells):
+                  if not c:continue
+                  left=300+j*340
+                  d.rectangle((left,y,left+340,y+h),fill='#c0dfc5' if c[0][0]=='ЭКЗАМЕН' else '#deebdc')
+                  z=y+(h-sum(n+12 for _,n,_ in c))//2+6
+                  for line,n,b in c:
+                      label(left+18,z,line,n,b)
+                      z+=n+12
+              rule(60,y,W-60,y)
+              y+=h
+          for x in [60]+list(range(300,W,340)):rule(x,540,x,y)
+          rule(60,y,W-60,y,3)
+          rule(60,54,W-60,54)
+          for x in [60,W-60]:rule(x,54,x,540)
+          for i in range(0,H,200):
+              box=(0,i,W,min(i+200,H))
+              a=np.asarray(img.crop(box))
+              img.paste(Image.fromarray((a+rng.normal(0,3,(*a.shape[:2],1))).clip(0,255).astype('uint8')),box)
           img.save('schedule.png')
           print(week.title)
           Path(os.environ['GITHUB_STEP_SUMMARY']).write_text('## '+week.title+'\n\nPNG в разделе Artifacts → schedule')
