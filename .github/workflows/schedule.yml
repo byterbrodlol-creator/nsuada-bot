@@ -4,6 +4,12 @@ on:
     paths: ['.github/workflows/schedule.yml']
   workflow_dispatch:
     inputs:
+      runner:
+        description: 'Машина GitHub'
+        type: choice
+        options:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
       week:
         description: 'Номер недели (можно оставить пустым)'
         required: false
@@ -13,7 +19,7 @@ on:
 permissions: {}
 jobs:
   schedule:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || (github.event_name == 'push' && 'ubuntu-24.04-arm') || 'ubuntu-latest' }}
     timeout-minutes: 4
     steps:
       - name: Install dependencies
